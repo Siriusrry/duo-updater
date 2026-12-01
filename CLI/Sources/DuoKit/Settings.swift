@@ -125,7 +125,7 @@ public struct Settings: Sendable {
     /// `GH_TOKEN` and run `gh` for a user who turned both off. Only the defaults
     /// are read here, not the Keychain: those commands stay clear of it.
     public static func configureGitHubSignIn() {
-        configureGitHubSignIn(defaults: UserDefaults(suiteName: suiteName) ?? .standard)
+        GitHubToken.setUsesCLI(false)
     }
 
     static func configureGitHubSignIn(defaults: UserDefaults) {
@@ -134,37 +134,50 @@ public struct Settings: Sendable {
 
     public static func load() async -> Settings {
         await load(defaults: UserDefaults(suiteName: suiteName) ?? .standard,
-                   keychain: { Keychain.string(account: $0) },
-                   store: { Keychain.set($0, account: $1) })
+                   keychain: { _ in nil },
+                   store: { _, _ in },
+                   resolveSecrets: false)
     }
 
     /// `load()` with the preferences domain and the Keychain (read, and write as
     /// value then account) injected for tests. `store` has no default: a test that
     /// forgot it would write the user's real Keychain.
     static func load(
-        defaults: UserDefaults, keychain: (String) -> String?, store: (String, String) -> Void
+        defaults: UserDefaults, keychain: (String) -> String?, store: (String, String) -> Void,
+        resolveSecrets: Bool = true
     ) async -> Settings {
         let strategy = defaults.string(forKey: UpdateSettings.appStoreUpdateStrategyKey)
             .flatMap(AppStoreUpdateStrategy.init(rawValue:)) ?? .full
         let vendorPolicy = defaults.string(forKey: UpdateSettings.vendorInstallPolicyKey)
             .flatMap(VendorInstallPolicy.init(rawValue:)) ?? UpdateSettings.vendorInstallPolicyDefault
 
-        // Same ladder as the app: the token the user entered, else the
-        // environment, else whatever `gh` is logged in as — or the entered token
-        // alone, if the user turned the GitHub CLI's sign-in off in Settings
-        // (absent reads as on, as there).
-        // An old plaintext copy in the defaults is moved to the Keychain here, as
-        // the app does at launch: the one write `duo` makes to these settings.
-        let explicit = GitHubToken.storedToken(defaults: defaults, read: keychain, write: store)
-        let usesCLI = usesGitHubCLI(from: defaults)
-        // And the same two values to the Core globals the app sets from
-        // `Preferences`: `ChangelogService.gitHubToken()` — what the uv, bun and
-        // mise token hand-off asks — resolves from them, not from this call.
-        GitHubToken.setUsesCLI(usesCLI)
-        ChangelogService.setExplicitGitHubToken(explicit)
-        let githubToken = await GitHubToken.resolve(explicit: explicit, usesCLI: usesCLI)
-        let licenseKey = keychain("alcove-license-key") ?? ""
-        let instanceID = keychain("alcove-instance-id") ?? ""
+        let githubToken: String?
+        let licenseKey: String
+        let instanceID: String
+        if resolveSecrets {
+            // Same ladder as the app: the token the user entered, else the
+            // environment, else whatever `gh` is logged in as — or the entered token
+            // alone, if the user turned the GitHub CLI's sign-in off in Settings
+            // (absent reads as on, as there).
+            // An old plaintext copy in the defaults is moved to the Keychain here, as
+            // the app does at launch: the one write `duo` makes to these settings.
+            let explicit = GitHubToken.storedToken(defaults: defaults, read: keychain, write: store)
+            let usesCLI = usesGitHubCLI(from: defaults)
+            // And the same two values to the Core globals the app sets from
+            // `Preferences`: `ChangelogService.gitHubToken()` — what the uv, bun and
+            // mise token hand-off asks — resolves from them, not from this call.
+            GitHubToken.setUsesCLI(usesCLI)
+            ChangelogService.setExplicitGitHubToken(explicit)
+            githubToken = await GitHubToken.resolve(explicit: explicit, usesCLI: usesCLI)
+            licenseKey = keychain("alcove-license-key") ?? ""
+            instanceID = keychain("alcove-instance-id") ?? ""
+        } else {
+            GitHubToken.setUsesCLI(false)
+            ChangelogService.setExplicitGitHubToken(nil)
+            githubToken = nil
+            licenseKey = ""
+            instanceID = ""
+        }
 
         return Settings(
             updateSettings: UpdateSettings(

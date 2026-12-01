@@ -111,6 +111,8 @@ install options:
                       different one is how you install a build from the wrong
                       channel. Apps only: no command-line tool takes these
                       routes, so naming any leaves the tools out.
+  --setapp-only       Only apps owned by Setapp (`-setapp` bundles), leaving
+                      every other app and all command-line tools untouched.
   --json              One JSON object per line, after a schema line — one row
                       per plan item, whether it installed or not. `outcome` is
                       installed, openedInstaller, skipped, declined, or failed;
@@ -472,6 +474,7 @@ case "install":
     options.dryRun = args.has("dry-run")
     options.assumeYes = args.has("yes")
     options.json = args.has("json")
+    options.setappOnly = args.has("setapp-only")
     switch Install.routes(named: args.list("route")) {
     case .success(let routes): options.routes = routes
     case .failure(let failure): die(failure.description, code: 2)

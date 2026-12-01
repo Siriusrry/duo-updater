@@ -23,6 +23,7 @@ public enum Install {
         public var dryRun = false
         public var assumeYes = false
         public var json = false
+        public var setappOnly = false
         /// Narrow the batch to updates that would take these routes. Empty means
         /// all of them.
         ///
@@ -115,6 +116,19 @@ public enum Install {
             : "Nothing to install."
     }
 
+    /// Narrow the scanned inventory for `--setapp-only`: keep only bundles
+    /// `SetappCatalogSource.owns`, preserving `nil` when the scan was abandoned.
+    static func filterForSetappOnly(_ apps: [InstalledApp]?, enabled: Bool) -> [InstalledApp]? {
+        guard enabled else { return apps }
+        return apps?.filter(SetappCatalogSource.owns)
+    }
+
+    /// Whether `install` should check command-line tool providers for this run.
+    static func wantsCLITools(options: Options, scanned: [InstalledApp]?) -> Bool {
+        !options.setappOnly && options.routes.isEmpty
+            && (options.all || Inventory.queriesMayNameTools(scanned, options.queries))
+    }
+
     public static func run(_ options: Options) async -> Int32 {
         guard options.all || !options.queries.isEmpty else {
             FileHandle.standardError.write(Data(
@@ -144,18 +158,20 @@ public enum Install {
         // The backstop for scratch directories no journal accounts for. The
         // app runs it daily; `duo` exits, so it runs it each time it starts.
         await InstallScratchSweep.sweep()
-        let scanned = await Inventory.scanIfFinished(settings)
+        var scanSettings = settings
+        if options.setappOnly { scanSettings.testFlightDetection = .off }
+        let scanned = await Inventory.scanIfFinished(scanSettings)
+        let candidates = filterForSetappOnly(scanned, enabled: options.setappOnly)
         // The app's command-line tool rows, checked as `duo check` checks them
-        // (`CLIToolRows`). Not under `--route`: its names are the app install
-        // routes, which no tool update takes, so a filter by them leaves every
-        // tool out. Not asked when every argument is an app's path or bundle id.
-        let providers = CLITools.providers()
-        let wantsTools = options.routes.isEmpty
-            && (options.all || Inventory.queriesMayNameTools(scanned, options.queries))
+        // (`CLIToolRows`). Not under `--route` or `--setapp-only`: their names
+        // are app-only filters, so naming either leaves every tool out. Not
+        // asked when every argument is an app's path or bundle id.
+        let wantsTools = wantsCLITools(options: options, scanned: candidates)
+        let providers = wantsTools ? CLITools.providers() : []
         let toolRows = wantsTools ? await CLIToolRows.check(providers).map(CLIToolRows.Row.init) : []
         let selected: [InstalledApp]
         let selectedTools: [CLIToolRows.Row]
-        switch Inventory.select(scanned, tools: toolRows, toolsConsidered: wantsTools, matching: options.queries) {
+        switch Inventory.select(candidates, tools: toolRows, toolsConsidered: wantsTools, matching: options.queries) {
         case .success(let matched):
             selected = matched.apps
             selectedTools = matched.tools
@@ -180,7 +196,7 @@ public enum Install {
         if !options.json, !(checkable.isEmpty && !selectedTools.isEmpty) {
             print("Checking \(checkable.count) app\(checkable.count == 1 ? "" : "s")…")
         }
-        let results = await Inventory.checker(settings).check(checkable)
+        let results = await Inventory.checker(scanSettings).check(checkable)
 
         let staged = stagedSelfUpdates(for: results)
         let environment = InstallEnvironment(
@@ -197,6 +213,7 @@ public enum Install {
         var refusals: [(UpdateResult, String, InstallCoordinator.Route?)] = []
         for result in results.sorted(by: { $0.app.name.localizedCaseInsensitiveCompare($1.app.name) == .orderedAscending }) {
             guard result.hasUpdate else { continue }
+            guard !options.setappOnly || result.remote?.sourceName == "Setapp" else { continue }
             // An explicitly named app is one the user asked for by name, so a
             // hidden one is honoured rather than silently skipped — but --all
             // means "the updates I would see", which excludes them.
@@ -332,6 +349,7 @@ public enum Install {
                 ResumableDownloadStore.sweepExpired()
                 attempted = await apply(
                     plan, settings: settings, routes: options.routes,
+                    setappOnly: options.setappOnly,
                     json: options.json, keepBackups: settings.keepBackups,
                     installedPopulation: scanned, tally: &tally)
                 // Awaited, not handed to a Task: the process exits soon after
@@ -703,6 +721,7 @@ public enum Install {
     static func reconsider(
         offered: UpdateResult, confirmed: UpdateResult?, settings: Settings,
         environment: InstallEnvironment, routes: Set<InstallCoordinator.Route>,
+        setappOnly: Bool = false,
         approved: UpdatePolicy.InstallConfirmation? = nil
     ) -> ReconsiderOutcome {
         let decision = PreInstallGate.decision(offered: offered, confirmed: confirmed)
@@ -721,6 +740,9 @@ public enum Install {
             // reclassifies from `confirmed` rather than reusing the plan's route.
             switch classify(confirmed, settings: settings, environment: environment) {
             case .install(let route):
+                if setappOnly, confirmed.remote?.sourceName != "Setapp" {
+                    return .skip("not answered by Setapp", nil)
+                }
                 guard routes.isEmpty || routes.contains(route) else { return .notRequested(route) }
                 // The fresh answer may need a confirmation the plan's did not, or
                 // another one than the user gave (`approved`).
@@ -1015,6 +1037,7 @@ public enum Install {
     ///   cache directory it shares.
     static func apply(
         _ plan: [Planned], settings: Settings, routes: Set<InstallCoordinator.Route>,
+        setappOnly: Bool = false,
         json: Bool, keepBackups: Bool, installedPopulation: [InstalledApp]?, tally: inout Tally
     ) async -> [Attempted] {
         // The schema line is `run`'s job now — see its `NDJSON.begin` call.
@@ -1109,7 +1132,8 @@ public enum Install {
                 for: confirmed ?? item.result, plannedElevation: elevationRequiredPaths)
             let reconsidered = reconsider(
                 offered: item.result, confirmed: confirmed, settings: settings,
-                environment: live, routes: routes, approved: item.confirmation)
+                environment: live, routes: routes, setappOnly: setappOnly,
+                approved: item.confirmation)
             let outcome = itemPlan(for: reconsidered, offered: item.result, confirmed: confirmed)
 
             let toInstall: UpdateResult

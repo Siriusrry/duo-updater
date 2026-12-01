@@ -119,6 +119,36 @@ import DuoUpdaterCore
         }
     }
 
+    @Test func secretlessLoadTouchesNeitherKeychainNorGitHubTokenWhileKeepingSharedPreferences() async {
+        let scratch = ScratchDefaults("secretless-load")
+        defer { scratch.clear() }
+        let ignoredKey = InstallPreferenceKey.preferenceKey("/Applications/Setapp/CleanMyMac.app")
+        let skippedKey = InstallPreferenceKey.preferenceKey("/Applications/Setapp/Paste.app")
+        scratch.defaults.set([ignoredKey], forKey: UpdateSettings.ignoredKeysKey)
+        scratch.defaults.set([skippedKey: "7.0.5"], forKey: UpdateSettings.skippedVersionsKey)
+        scratch.defaults.set(false, forKey: UpdateSettings.keepBackupsKey)
+        scratch.defaults.set("legacy-token", forKey: GitHubToken.legacyDefaultsKey)
+        var keychainCalls = 0
+        var storeCalls = 0
+
+        await withEnvironmentToken("token-from-the-environment") {
+            let settings = await Settings.load(
+                defaults: scratch.defaults,
+                keychain: { _ in keychainCalls += 1; return "should-not-be-read" },
+                store: { _, _ in storeCalls += 1 },
+                resolveSecrets: false)
+            #expect(keychainCalls == 0)
+            #expect(storeCalls == 0)
+            #expect(settings.githubToken == nil)
+            #expect(settings.alcove == nil)
+            #expect(GitHubToken.preresolved() == nil)
+            #expect(settings.keepBackups == false)
+            #expect(settings.ignoredKeys == [ignoredKey])
+            #expect(settings.skippedVersions == [skippedKey: "7.0.5"])
+            #expect(scratch.defaults.string(forKey: GitHubToken.legacyDefaultsKey) == "legacy-token")
+        }
+    }
+
     /// A dictionary standing in for the Keychain.
     private final class Keychain: @unchecked Sendable {
         private let lock = NSLock()

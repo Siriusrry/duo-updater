@@ -1382,3 +1382,127 @@ import DuoUpdaterCore
     let probe = try #require(checker.sources.compactMap { $0 as? VendorProbeSource }.first)
     #expect(probe.echoedFields === EchoedFieldStore.shared)
 }
+
+@Suite struct SetappOnlyInstallTests {
+
+    private func makeApp(name: String, bundleID: String?, path: String) -> InstalledApp {
+        InstalledApp(
+            name: name, bundleID: bundleID, shortVersion: "1.0", buildVersion: "1",
+            path: URL(fileURLWithPath: path), isMASApp: false, sparkleFeedURL: nil)
+    }
+
+    @Test func filterForSetappOnlyKeepsOnlySetappOwnedBundlesAndPreservesNil() {
+        let aldente = makeApp(
+            name: "AlDente Pro", bundleID: "com.apphousekitchen.aldente-pro-setapp",
+            path: "/Applications/Setapp/AlDente Pro.app")
+        let uppercase = makeApp(
+            name: "CleanShot X", bundleID: "com.getcleanshot.app-SETAPP",
+            path: "/Applications/Setapp/CleanShot X.app")
+        let directDownie = makeApp(
+            name: "Downie", bundleID: "com.charliemonroe.Downie",
+            path: "/Applications/Downie 4.app")
+        let alfred = makeApp(
+            name: "Alfred", bundleID: "com.runningwithcrayons.Alfred",
+            path: "/Applications/Alfred 5.app")
+        let all = [aldente, uppercase, directDownie, alfred]
+
+        #expect(Install.filterForSetappOnly(all, enabled: false)?.map(\.name)
+                == ["AlDente Pro", "CleanShot X", "Downie", "Alfred"])
+        #expect(Install.filterForSetappOnly(all, enabled: true)?.map(\.name)
+                == ["AlDente Pro", "CleanShot X"])
+        #expect(Install.filterForSetappOnly(nil, enabled: true) == nil)
+    }
+
+    @Test func setappOnlySkipsCLIToolProviders() {
+        var allOptions = Install.Options()
+        allOptions.all = true
+        #expect(Install.wantsCLITools(options: allOptions, scanned: []) == true)
+
+        allOptions.setappOnly = true
+        #expect(Install.wantsCLITools(options: allOptions, scanned: []) == false)
+
+        var namedOptions = Install.Options()
+        namedOptions.queries = ["uv"]
+        namedOptions.setappOnly = true
+        #expect(Install.wantsCLITools(options: namedOptions, scanned: []) == false)
+    }
+
+    @Test func setappOnlyHonoursIgnoredAndSkippedPreferencesFromSharedSuite() {
+        let ignoredApp = makeApp(
+            name: "CleanMyMac", bundleID: "com.macpaw.CleanMyMac-setapp",
+            path: "/Applications/Setapp/CleanMyMac.app")
+        let skippedApp = makeApp(
+            name: "Paste", bundleID: "com.wiheads.paste-setapp",
+            path: "/Applications/Setapp/Paste.app")
+        let actionableApp = makeApp(
+            name: "AlDente Pro", bundleID: "com.apphousekitchen.aldente-pro-setapp",
+            path: "/Applications/Setapp/AlDente Pro.app")
+        let nonSetappApp = makeApp(
+            name: "Alfred", bundleID: "com.runningwithcrayons.Alfred",
+            path: "/Applications/Alfred 5.app")
+
+        let settings = Settings(
+            updateSettings: UpdateSettings(
+                appStoreUpdateStrategy: .full, vendorInstallPolicy: .deferWhenRunning),
+            ignoredKeys: [InstallPreferenceKey.key(for: ignoredApp)],
+            skippedVersions: [
+                InstallPreferenceKey.key(for: skippedApp):
+                    VisibilityRules.skipKey(VersionSide(marketing: "2.0", build: nil)),
+            ],
+            customScanPaths: [], maxConcurrency: 12,
+            testFlightDetection: .off, keepBackups: true, githubToken: nil, alcove: nil)
+
+        let candidates = Install.filterForSetappOnly(
+            [ignoredApp, skippedApp, actionableApp, nonSetappApp], enabled: true)!
+        let checkable = settings.appsWorthChecking(candidates, named: false)
+        #expect(Set(checkable.map(\.name)) == ["Paste", "AlDente Pro"])
+
+        func offer(for app: InstalledApp, version: String) -> UpdateResult {
+            UpdateResult(
+                app: app,
+                remote: RemoteVersion(
+                    shortVersion: version, version: nil,
+                    downloadURL: URL(string: "https://dl.devmate.com/setapp/\(version).zip"),
+                    sourceName: "Setapp", vendorInstallerKind: .zip),
+                status: .updateAvailable(latest: version))
+        }
+
+        #expect(settings.isHidden(offer(for: skippedApp, version: "2.0")) == true)
+        #expect(settings.isHidden(offer(for: skippedApp, version: "2.1")) == false)
+        #expect(settings.isHidden(offer(for: actionableApp, version: "2.0")) == false)
+    }
+
+    @Test func reconsiderUnderSetappOnlyRefusesNonSetappConfirmation() {
+        let app = makeApp(
+            name: "AlDente Pro", bundleID: "com.apphousekitchen.aldente-pro-setapp",
+            path: "/Applications/Setapp/AlDente Pro.app")
+        let setappOffer = UpdateResult(
+            app: app,
+            remote: RemoteVersion(
+                shortVersion: "2.0", version: nil,
+                downloadURL: URL(string: "https://dl.devmate.com/setapp/2.0.zip"),
+                sourceName: "Setapp", vendorInstallerKind: .zip),
+            status: .updateAvailable(latest: "2.0"))
+        let vendorOffer = UpdateResult(
+            app: app,
+            remote: RemoteVersion(
+                shortVersion: "2.0", version: nil,
+                downloadURL: URL(string: "https://example.com/2.0.zip"),
+                sourceName: "Vendor", vendorInstallerKind: .zip),
+            status: .updateAvailable(latest: "2.0"))
+        let settings = Settings(
+            updateSettings: UpdateSettings(
+                appStoreUpdateStrategy: .full, vendorInstallPolicy: .deferWhenRunning),
+            ignoredKeys: [], skippedVersions: [:], customScanPaths: [],
+            maxConcurrency: 12, testFlightDetection: .off, keepBackups: true,
+            githubToken: nil, alcove: nil)
+        let env = InstallEnvironment(isHelperEnabled: false, runningAppPaths: [], stagedSelfUpdates: [:])
+
+        #expect(Install.reconsider(
+            offered: setappOffer, confirmed: setappOffer, settings: settings,
+            environment: env, routes: [], setappOnly: true) == .proceed(setappOffer, .vendor))
+        #expect(Install.reconsider(
+            offered: setappOffer, confirmed: vendorOffer, settings: settings,
+            environment: env, routes: [], setappOnly: true) == .skip("not answered by Setapp", nil))
+    }
+}
