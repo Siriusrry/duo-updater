@@ -1,5 +1,24 @@
 # DuoUpdater
 
+## Setapp CLI for macOS (Apple silicon)
+
+This fork's `duo-setapp` branch builds a standalone CLI for updating Setapp
+apps without opening the Setapp client. The official DuoUpdater app can stay
+installed. The rest of this README describes upstream DuoUpdater.
+
+[Builds](https://github.com/Siriusrry/duo-updater/actions?query=branch%3Aduo-setapp)
+run on pushes to this branch. Download the artifact for the desired commit,
+extract the tarball and run `shasum -a 256 -c SHA256SUMS` in the extracted
+directory. Check `SOURCE_COMMIT` against the run. The CLI is ad-hoc signed.
+macOS may require a new App Management grant when the binary changes.
+
+Use `duo-setapp install --all --setapp-only --yes` for unattended installs.
+This replaces eligible Setapp apps on disk and leaves running processes alone.
+The CLI shares DuoUpdater's backup and ignore settings and skips credential
+lookups. It does not require the source checkout at runtime.
+
+## Upstream DuoUpdater
+
 A macOS menu-bar app that finds updates for the apps you already have, and
 installs them the way each app expects to be updated.
 
@@ -523,10 +542,6 @@ on the vendor's own page before any `sunsets` entry is written.
 - `App/` — the SwiftUI `MenuBarExtra` app, generated with
   [XcodeGen](https://github.com/yonaskolb/XcodeGen) from `App/project.yml`.
 - `CLI/` — the `duo` executable and `DuoKit`, its command implementations.
-
-In the Sirius-lab workspace, the `local/duo-setapp` branch supplies the CLI for
-Setapp-only updates. See the [duo-setapp LaunchAgent guide](../../utilities/macOS-launchd/duo-setapp/README.md)
-for the launchd configuration and installation steps.
 
 ## Build
 

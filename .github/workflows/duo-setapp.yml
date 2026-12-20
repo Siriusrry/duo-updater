@@ -1,0 +1,54 @@
+name: Build duo-setapp
+
+on:
+  push:
+    branches: [duo-setapp]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: duo-setapp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'Siriusrry/duo-updater'
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test Setapp filtering and settings
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          swift --version
+          swift test --package-path CLI -c release --force-resolved-versions \
+            --filter '([Ss]etapp|secretlessLoad)' 2>&1 | tee "$RUNNER_TEMP/duo-tests.log"
+          grep -E 'Test run with [1-9][0-9]* tests? .*passed' "$RUNNER_TEMP/duo-tests.log"
+
+      - name: Build and verify the standalone CLI
+        run: |
+          set -euo pipefail
+          swift build --package-path CLI -c release --force-resolved-versions --product duo
+          out="$(swift build --package-path CLI -c release --show-bin-path)"
+          mkdir -p dist
+          install -m 755 "$out/duo" dist/duo-setapp
+          cd dist
+          codesign --force --sign - --identifier com.duoupdater.cli duo-setapp
+          codesign --verify --strict duo-setapp
+          lipo duo-setapp -verify_arch arm64
+          ./duo-setapp --help | grep -F -- '--setapp-only'
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+          shasum -a 256 duo-setapp | tee SHA256SUMS
+          tar -czf ../duo-setapp-macos-arm64.tar.gz duo-setapp SHA256SUMS SOURCE_COMMIT
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: duo-setapp-macos-arm64-${{ github.sha }}
+          path: duo-setapp-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 90
