@@ -524,6 +524,10 @@ on the vendor's own page before any `sunsets` entry is written.
   [XcodeGen](https://github.com/yonaskolb/XcodeGen) from `App/project.yml`.
 - `CLI/` — the `duo` executable and `DuoKit`, its command implementations.
 
+In the Sirius-lab workspace, the `local/duo-setapp` branch supplies the CLI for
+Setapp-only updates. See the [duo-setapp LaunchAgent guide](../../utilities/macOS-launchd/duo-setapp/README.md)
+for the launchd configuration and installation steps.
+
 ## Build
 
 ```sh
